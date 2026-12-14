@@ -1,11 +1,15 @@
 """Streamlit dashboard for the Jarvis assistant."""
 
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, TypedDict, cast
 
 import streamlit as st
+from streamlit.typing import UploadedFile
 
 from jarvis_brain import OLLAMA_MODEL, ask_ollama
+from jarvis_sound import create_model, load_dependencies, speak, transcribe_audio
 
 
 SYSTEM_PROMPT = "You are Jarvis, a helpful voice assistant. Answer clearly and briefly."
@@ -25,6 +29,26 @@ SUGGESTIONS = {
 class ChatMessage(TypedDict):
     role: Literal["user", "assistant"]
     content: str
+
+
+@st.cache_resource
+def load_whisper_model() -> Any:
+    _, _, whisper_model_class, _ = load_dependencies()
+    return create_model(whisper_model_class)
+
+
+@st.cache_resource
+def load_tts_module() -> Any:
+    _, _, _, tts_module = load_dependencies(include_tts=True)
+    return tts_module
+
+
+def transcribe_voice(audio: UploadedFile) -> str:
+    model = load_whisper_model()
+    with TemporaryDirectory(prefix="jarvis-voice-") as temp_dir:
+        audio_path = Path(temp_dir) / "voice_input.wav"
+        audio_path.write_bytes(audio.getvalue())
+        return transcribe_audio(model, str(audio_path))
 
 
 @st.cache_data(ttl=20, show_spinner=False)
@@ -110,6 +134,13 @@ def main() -> None:
 
     st.title("Your Jarvis dashboard")
     st.write("A local-first assistant for quick answers, ideas, and everyday tasks.")
+    st.info(
+        "Local setup: run this dashboard on the same PC as Ollama. "
+        "Streamlit Cloud runs remotely and cannot access your laptop's Ollama, "
+        "microphone, speakers, or desktop apps."
+    )
+    prompt: str | None = None
+    voice_prompt = False
 
     voice_modules = available_voice_modules()
     with st.container(horizontal=True):
@@ -153,9 +184,21 @@ def main() -> None:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
 
-        typed_prompt = st.chat_input("Message Jarvis...")
-        if typed_prompt:
-            prompt = typed_prompt
+        submission = st.chat_input(
+            "Message Jarvis or record a voice prompt...",
+            accept_audio=True,
+        )
+        if submission and submission.text:
+            prompt = submission.text.strip()
+        elif submission and submission.audio:
+            voice_prompt = True
+            with st.spinner("Transcribing your voice..."):
+                try:
+                    prompt = transcribe_voice(submission.audio)
+                except RuntimeError as exc:
+                    st.error(str(exc))
+            if prompt == "":
+                st.info("I couldn't hear that clearly. Please try again.")
 
     with overview_column:
         with st.container(border=True):
@@ -173,8 +216,8 @@ def main() -> None:
                     "components are installed."
                 )
                 st.caption(
-                    "The voice listener runs through `jarvis_brain.py`. "
-                    "Say “Hey Jarvis” to wake it. The dashboard provides text chat."
+                    "Say “Hey Jarvis” for the background listener, or use the "
+                    "microphone button in chat for a recorded voice prompt."
                 )
 
         with st.container(border=True):
@@ -233,6 +276,13 @@ def main() -> None:
                         conversation.append(
                             {"role": "assistant", "content": reply}
                         )
+                        if voice_prompt:
+                            try:
+                                speak(load_tts_module(), reply)
+                            except RuntimeError as exc:
+                                st.warning(
+                                    f"Jarvis replied, but speech output failed: {exc}"
+                                )
 
 
 if __name__ == "__main__":
