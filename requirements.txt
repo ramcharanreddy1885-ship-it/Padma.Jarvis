@@ -1,2 +1,9 @@
 streamlit>=1.57
+fastapi
+uvicorn
 ollama
+numpy
+sounddevice
+faster-whisper
+pyttsx3
+openwakeword
